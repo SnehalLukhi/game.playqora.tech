@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+
+# Build / cache output
+.next/cache/
+.cache/
+dist/
+build/
+.parcel-cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Archives / temp
+*.zip
+*.tgz
+*.tar.gz
+*.rar
+*.7z
+*.tmp
+*.bak
+*.map
+
+# Claude Code
+.claude/
