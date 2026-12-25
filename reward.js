@@ -2,7 +2,7 @@
  * auto-reward.js — UTM click-based (mobile only, no onload reward)
  *
  * FLOW:
- *   UTM (utm_campign=allcountry) + mobile -> URL strip -> session flag
+ *   Any utm_* tag + mobile -> URL strip -> session flag -> onload reward
  *     -> user ke pehle 3-4 button/card clicks pe rewarded ad
  *   Desktop / non-UTM                     -> silent no-op
  */
@@ -13,15 +13,14 @@
   var rewardEnabled = true;
   if (!rewardEnabled) return;
 
-  var UTM_KEY = 'utm_campign';
-  var UTM_VAL = 'allcountry';
-
   // User ke pehle N clicks pe reward (page ke pehle N elements nahi)
   var MAX_REWARD_CLICKS = 4;
   var SESSION_FLAG_KEY = 'utmRewardActive';
   var CLICK_COUNT_KEY = 'utmRewardClickCount';
   var ONLOAD_FLAG_KEY = 'utmRewardOnloadShown';
 var ONLOAD_DELAY_MS = 1200;
+  // Ad is given up on if it is not ready within this time
+  var AD_TIMEOUT_MS = 8000;
 
   var REWARD_AD_UNIT = '/23396527670/playqora.tech_reward';
 
@@ -29,6 +28,7 @@ var ONLOAD_DELAY_MS = 1200;
   var rewardEventsBound = false;
   var pendingOnClosed = null;
   var activeRewardedSlot = null;
+  var adTimer = null;
 
   function dbg(msg, data, color) {
     if (window._dbg) window._dbg('[auto-reward] ' + msg, data, color);
@@ -56,24 +56,23 @@ var ONLOAD_DELAY_MS = 1200;
     try {
       var url = new URL(window.location.href);
       var params = url.searchParams;
-      var utmVal = params.get(UTM_KEY);
+      var utmKeys = [];
+      params.forEach(function (value, key) {
+        if (key.toLowerCase().indexOf('utm_') === 0) utmKeys.push(key);
+      });
 
-      if (utmVal === UTM_VAL) {
+      if (utmKeys.length) {
         try {
           sessionStorage.setItem(SESSION_FLAG_KEY, '1');
         } catch (e) {}
 
-        var utmKeys = [
-          'utm_campign', 'utm_source', 'utm_medium',
-          'utm_campaign', 'utm_term', 'utm_content', 'utm_id'
-        ];
         utmKeys.forEach(function (k) { params.delete(k); });
         var cleanUrl =
           url.pathname +
           (params.toString() ? '?' + params.toString() : '') +
           url.hash;
         history.replaceState(null, document.title, cleanUrl);
-        dbg('UTM stripped from URL -> ACTIVE user', utmVal, '#88ff88');
+        dbg('UTM stripped from URL -> ACTIVE user', utmKeys.join(','), '#88ff88');
         return 'active';
       }
 
@@ -143,12 +142,28 @@ var ONLOAD_DELAY_MS = 1200;
     } catch (e) {}
   }
 
+  // Removes the slot, unblocks clicks and runs the pending navigation
+  function finishAd() {
+    clearTimeout(adTimer);
+    if (activeRewardedSlot) {
+      try {
+        googletag.destroySlots([activeRewardedSlot]);
+      } catch (e) {}
+      activeRewardedSlot = null;
+    }
+    adShowing = false;
+    var cb = pendingOnClosed;
+    pendingOnClosed = null;
+    if (cb) cb();
+  }
+
   function bindRewardEventsOnce() {
     if (rewardEventsBound) return;
     rewardEventsBound = true;
 
     googletag.pubads().addEventListener('rewardedSlotReady', function (event) {
       dbg('rewardedSlotReady', null, '#88ff88');
+      clearTimeout(adTimer);
       event.makeRewardedVisible();
     });
 
@@ -159,16 +174,15 @@ var ONLOAD_DELAY_MS = 1200;
 
     googletag.pubads().addEventListener('rewardedSlotClosed', function () {
       dbg('Slot closed', null, '#888888');
-      if (activeRewardedSlot) {
-        try {
-          googletag.destroySlots([activeRewardedSlot]);
-        } catch (e) {}
-        activeRewardedSlot = null;
+      finishAd();
+    });
+
+    // No ad returned for the request
+    googletag.pubads().addEventListener('slotRenderEnded', function (event) {
+      if (event.slot === activeRewardedSlot && event.isEmpty) {
+        dbg('No rewarded ad available', null, '#ffaa00');
+        finishAd();
       }
-      adShowing = false;
-      var cb = pendingOnClosed;
-      pendingOnClosed = null;
-      if (cb) cb();
     });
   }
 
@@ -177,16 +191,24 @@ var ONLOAD_DELAY_MS = 1200;
     adShowing = true;
     pendingOnClosed = onClosed || null;
 
+    // Covers blocked GPT and requests that never become ready
+    var timedOut = false;
+    clearTimeout(adTimer);
+    adTimer = setTimeout(function () {
+      timedOut = true;
+      dbg('Rewarded ad timed out', null, '#ffaa00');
+      finishAd();
+    }, AD_TIMEOUT_MS);
+
     googletag.cmd.push(function () {
+      if (timedOut) return;
       if (
         !googletag.enums ||
         !googletag.enums.OutOfPageFormat ||
         !googletag.enums.OutOfPageFormat.REWARDED
       ) {
         dbg('Reward format not supported', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishAd();
         return;
       }
 
@@ -204,9 +226,7 @@ var ONLOAD_DELAY_MS = 1200;
 
       if (!rewardedSlot) {
         dbg('defineOutOfPageSlot returned null', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishAd();
         return;
       }
 
